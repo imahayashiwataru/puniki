@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ホームランバッター</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            touch-action: none;
+            background-color: #2d3748;
+        }
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            aspect-ratio: 2 / 3;
+            margin: 0 auto;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+            border-radius: 12px;
+            overflow: hidden;
+            background-color: #87CEEB;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 16px;
+        }
+        .text-shadow {
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen text-white font-sans">
+
+    <div class="w-full max-w-md p-4">
+        <div class="text-center mb-4">
+            <h1 class="text-2xl font-bold text-yellow-400 text-shadow">⚾ ホームランバッター</h1>
+            <p class="text-sm text-gray-300">画面をタップしてカウントダウン開始！</p>
+        </div>
+
+        <div id="game-container">
+            <canvas id="gameCanvas" width="400" height="600"></canvas>
+            <div id="ui-layer">
+                <div class="flex justify-between items-start">
+                    <!-- BSOボード -->
+                    <div class="bg-black/80 px-3 py-2 rounded text-base font-bold flex flex-col gap-1 shadow-lg">
+                        <div class="flex items-center gap-2">
+                            <span class="w-4 text-green-400">B</span>
+                            <div id="ball-lights" class="flex gap-1">
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="w-4 text-yellow-400">S</span>
+                            <div id="strike-lights" class="flex gap-1">
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="w-4 text-red-400">O</span>
+                            <div id="out-lights" class="flex gap-1">
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                                <div class="w-3 h-3 rounded-full border border-gray-500 bg-transparent"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="bg-black/80 px-3 py-1 rounded text-xl font-bold shadow-lg text-white">
+                        SCORE: <span id="scoreDisplay" class="text-yellow-300">0</span>
+                    </div>
+                </div>
+                <div id="messageDisplay" class="text-center text-4xl font-extrabold text-white text-shadow drop-shadow-lg opacity-0 transition-opacity duration-200">
+                    PLAY BALL!
+                </div>
+                <div class="h-16"></div>
+            </div>
+        </div>
+        
+        <div class="text-center mt-4 text-xs text-gray-400">
+            ボールがホームベースに重なるタイミングで画面をタップ！
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const messageDisplay = document.getElementById('messageDisplay');
+        const scoreDisplay = document.getElementById('scoreDisplay');
+
+        // ゲームの定数
+        const PITCHER_POS = { x: 200, y: 250 };
+        const HOME_POS = { x: 200, y: 520 };
+        const BALL_START_RADIUS = 3;
+        const BALL_END_RADIUS = 12;
+
+        // ゲームの状態
+        let state = 'READY'; // READY, COUNTDOWN, PITCHING, SWINGING, HIT, RESULT, GAMEOVER
+        let score = 0;
+        let outs = 0;
+        let strikes = 0;
+        let balls = 0;
+        let runners = [false, false, false]; // [1塁, 2塁, 3塁]
+        
+        let ball = { x: PITCHER_POS.x, y: PITCHER_POS.y, radius: BALL_START_RADIUS, speedY: 0, targetX: 0, targetY: 0, vX: 0, vY: 0 };
+        let ballSpeedX = 0;
+        let isStrikePitch = true;
+        let swingFrame = 0;
+        let hitResult = '';
+
+        // メッセージを表示する関数
+        function showMessage(text, color = 'white', duration = 1500) {
+            messageDisplay.textContent = text;
+            messageDisplay.style.color = color;
+            messageDisplay.style.opacity = 1;
+            
+            if (duration > 0) {
+                setTimeout(() => {
+                    if(state !== 'GAMEOVER' && state !== 'COUNTDOWN') messageDisplay.style.opacity = 0;
+                }, duration);
+            }
+        }
+
+        // カウント表示の更新
+        function updateCountDisplay() {
+            const bLights = document.getElementById('ball-lights').children;
+            const sLights = document.getElementById('strike-lights').children;
+            const oLights = document.getElementById('out-lights').children;
+
+            for (let i = 0; i < 3; i++) {
+                bLights[i].className = `w-3 h-3 rounded-full border border-gray-500 ${i < balls ? 'bg-green-500' : 'bg-transparent'}`;
+            }
+            for (let i = 0; i < 2; i++) {
+                sLights[i].className = `w-3 h-3 rounded-full border border-gray-500 ${i < strikes ? 'bg-yellow-400' : 'bg-transparent'}`;
+            }
+            for (let i = 0; i < 2; i++) {
+                oLights[i].className = `w-3 h-3 rounded-full border border-gray-500 ${i < outs ? 'bg-red-500' : 'bg-transparent'}`;
+            }
+        }
+
+        function resetCount() {
+            strikes = 0;
+            balls = 0;
+            updateCountDisplay();
+        }
+
+        function resetPitch() {
+            if (outs >= 3) {
+                state = 'GAMEOVER';
+                showMessage('GAME OVER\nタップしてリトライ', 'red', 0);
+                return;
+            }
+            state = 'READY';
+            ball.x = PITCHER_POS.x;
+            ball.y = PITCHER_POS.y;
+            ball.radius = BALL_START_RADIUS;
+            ballSpeedX = 0;
+            swingFrame = 0;
+            updateCountDisplay();
+            showMessage('タップで準備完了', 'yellow', 0);
+        }
+
+        function restartGame() {
+            score = 0;
+            outs = 0;
+            strikes = 0;
+            balls = 0;
+            runners = [false, false, false];
+            scoreDisplay.textContent = score;
+            resetPitch();
+        }
+
+        // 描画：球場
+        function drawField() {
+            let gradient = ctx.createLinearGradient(0, 0, 0, PITCHER_POS.y + 100);
+            gradient.addColorStop(0, '#2e8b57');
+            gradient.addColorStop(1, '#3cb371');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, PITCHER_POS.y + 50);
+
+            ctx.fillStyle = '#d2b48c';
+            ctx.beginPath();
+            ctx.arc(200, PITCHER_POS.y + 50, 250, Math.PI, 0, false);
+            ctx.fill();
+
+            // ファウルライン
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(200, HOME_POS.y);
+            ctx.lineTo(0, PITCHER_POS.y - 100);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(200, HOME_POS.y);
+            ctx.lineTo(400, PITCHER_POS.y - 100);
+            ctx.stroke();
+
+            // ベース
+            ctx.fillStyle = 'white';
+            const bases = [
+                {x: 300, y: 335}, // 1塁
+                {x: 200, y: 150}, // 2塁
+                {x: 100, y: 335}  // 3塁
+            ];
+            bases.forEach(b => {
+                ctx.beginPath();
+                ctx.moveTo(b.x, b.y + 6);
+                ctx.lineTo(b.x + 12, b.y);
+                ctx.lineTo(b.x, b.y - 6);
+                ctx.lineTo(b.x - 12, b.y);
+                ctx.closePath();
+                ctx.fill();
+            });
+
+            // ホームベース
+            ctx.beginPath();
+            ctx.moveTo(200, HOME_POS.y);
+            ctx.lineTo(215, HOME_POS.y - 10);
+            ctx.lineTo(215, HOME_POS.y - 20);
+            ctx.lineTo(185, HOME_POS.y - 20);
+            ctx.lineTo(185, HOME_POS.y - 10);
+            ctx.closePath();
+            ctx.fill();
+
+            // バッターボックス
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(140, HOME_POS.y - 60, 35, 80); // 右打席
+            ctx.strokeRect(225, HOME_POS.y - 60, 35, 80); // 左打席
+
+            // ピッチャーマウンド
+            ctx.fillStyle = '#c19a6b';
+            ctx.beginPath();
+            ctx.ellipse(PITCHER_POS.x, PITCHER_POS.y, 40, 15, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'white';
+            ctx.fillRect(PITCHER_POS.x - 15, PITCHER_POS.y - 3, 30, 6);
+        }
+
+        // 描画：ランナー
+        function drawRunners() {
+            const bases = [
+                {x: 300, y: 335}, // 1塁
+                {x: 200, y: 150}, // 2塁
+                {x: 100, y: 335}  // 3塁
+            ];
+            
+            runners.forEach((hasRunner, index) => {
+                if (hasRunner) {
+                    const bx = bases[index].x;
+                    const by = bases[index].y;
+                    
+                    // 体（赤いシャツ）
+                    ctx.fillStyle = '#ef4444';
+                    ctx.beginPath();
+                    ctx.arc(bx, by - 12, 10, 0, Math.PI, true);
+                    ctx.fillRect(bx - 10, by - 12, 20, 10);
+                    ctx.fill();
+
+                    // 足（黄色）
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.beginPath();
+                    ctx.arc(bx, by - 2, 10, 0, Math.PI);
+                    ctx.fill();
+                    
+                    // 頭（黄色い丸）
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.beginPath();
+                    ctx.arc(bx, by - 20, 8, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // 耳
+                    ctx.beginPath();
+                    ctx.arc(bx - 6, by - 25, 3, 0, Math.PI * 2);
+                    ctx.arc(bx + 6, by - 25, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+        }
+
+        // 描画：ピッチャー (クリストファー・ロビン風)
+        function drawPitcher() {
+            let yOffset = 0;
+            if (state === 'PITCHING' && ball.y < PITCHER_POS.y + 30) {
+                yOffset = -10; 
+            }
+
+            // 足（青い半ズボン）
+            ctx.fillStyle = '#3b82f6';
+            ctx.fillRect(PITCHER_POS.x - 8, PITCHER_POS.y - 15 + yOffset, 16, 15);
+
+            // 胴体（黄色いシャツ）
+            ctx.fillStyle = '#fef08a';
+            ctx.fillRect(PITCHER_POS.x - 10, PITCHER_POS.y - 30 + yOffset, 20, 15);
+            
+            // 襟（白い襟）
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.moveTo(PITCHER_POS.x, PITCHER_POS.y - 25 + yOffset);
+            ctx.lineTo(PITCHER_POS.x - 8, PITCHER_POS.y - 30 + yOffset);
+            ctx.lineTo(PITCHER_POS.x + 8, PITCHER_POS.y - 30 + yOffset);
+            ctx.fill();
+
+            // 頭（肌色）
+            ctx.fillStyle = '#fcd34d';
+            ctx.beginPath();
+            ctx.arc(PITCHER_POS.x, PITCHER_POS.y - 38 + yOffset, 9, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 髪（茶色のおかっぱ風）
+            ctx.fillStyle = '#78350f';
+            ctx.beginPath();
+            ctx.arc(PITCHER_POS.x, PITCHER_POS.y - 40 + yOffset, 10, Math.PI, 0);
+            ctx.fill();
+            ctx.fillRect(PITCHER_POS.x - 10, PITCHER_POS.y - 40 + yOffset, 20, 5);
+
+            // 目
+            ctx.fillStyle = 'black';
+            ctx.beginPath();
+            ctx.arc(PITCHER_POS.x - 3, PITCHER_POS.y - 37 + yOffset, 1, 0, Math.PI*2);
+            ctx.arc(PITCHER_POS.x + 3, PITCHER_POS.y - 37 + yOffset, 1, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        // 描画：バッター (くまのプーさん風)
+        function drawBatter() {
+            const bx = 158;
+            const by = HOME_POS.y - 5;
+
+            // 足・下半身（黄色、ぽっこりお腹）
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.arc(bx, by - 15, 14, 0, Math.PI, false);
+            ctx.fill();
+            
+            // 上半身（赤いシャツ）
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            ctx.arc(bx, by - 28, 14, 0, Math.PI, true);
+            ctx.fillRect(bx - 14, by - 28, 28, 13);
+            ctx.fill();
+
+            // 頭（黄色）
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.arc(bx, by - 42, 12, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 耳
+            ctx.beginPath();
+            ctx.arc(bx - 9, by - 50, 5, 0, Math.PI * 2);
+            ctx.arc(bx + 9, by - 50, 5, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 目と鼻
+            ctx.fillStyle = 'black';
+            ctx.beginPath();
+            ctx.arc(bx + 5, by - 45, 1.5, 0, Math.PI*2); // 目
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(bx + 12, by - 40, 2, 0, Math.PI*2); // 鼻
+            ctx.fill();
+
+            // バットの描画
+            ctx.strokeStyle = '#8b4513';
+            ctx.lineWidth = 6;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+
+            if (state === 'READY' || state === 'COUNTDOWN' || state === 'PITCHING') {
+                ctx.moveTo(bx, by - 20);
+                ctx.lineTo(bx + 20, by - 60);
+            } else if (state === 'SWINGING' || state === 'HIT' || state === 'RESULT') {
+                let swingAngle;
+                if (swingFrame < 5) {
+                    swingAngle = Math.PI / 4;
+                } else if (swingFrame < 10) {
+                    swingAngle = -Math.PI / 2;
+                } else {
+                    swingAngle = -Math.PI;
+                }
+                
+                const pivotX = bx;
+                const pivotY = by - 20;
+                const batLength = 45;
+                
+                ctx.moveTo(pivotX, pivotY);
+                ctx.lineTo(pivotX + Math.cos(swingAngle) * batLength, pivotY + Math.sin(swingAngle) * batLength);
+                
+                if(state === 'SWINGING') swingFrame++;
+            }
+            ctx.stroke();
+        }
+
+        // 描画：ボール
+        function drawBall() {
+            if (state === 'READY' || state === 'COUNTDOWN') return;
+
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = 'red';
+            ctx.lineWidth = ball.radius / 5;
+            ctx.beginPath();
+            ctx.arc(ball.x - ball.radius/1.5, ball.y, ball.radius/1.2, -Math.PI/3, Math.PI/3);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(ball.x + ball.radius/1.5, ball.y, ball.radius/1.2, Math.PI - Math.PI/3, Math.PI + Math.PI/3);
+            ctx.stroke();
+            
+            if (state === 'PITCHING') {
+                ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                ctx.beginPath();
+                ctx.ellipse(ball.x, ball.y + ball.radius * 2, ball.radius, ball.radius/2, 0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // メインゲームループ
+        function gameLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            drawField();
+            drawRunners();
+            drawPitcher();
+            drawBatter();
+
+            updateGame();
+            drawBall();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function updateGame() {
+            if (state === 'PITCHING') {
+                ball.speedY = 8;
+                ball.x += ballSpeedX;
+                ball.y += ball.speedY;
+                
+                let progress = (ball.y - PITCHER_POS.y) / (HOME_POS.y - PITCHER_POS.y);
+                ball.radius = BALL_START_RADIUS + (BALL_END_RADIUS - BALL_START_RADIUS) * progress;
+
+                if (ball.y > 600) {
+                    if (isStrikePitch) {
+                        addStrike("STRIKE!");
+                    } else {
+                        addBall("BALL!");
+                    }
+                }
+            } else if (state === 'HIT') {
+                ball.x += ball.vX;
+                ball.y += ball.vY;
+                ball.radius = Math.max(3, ball.radius - 0.2);
+
+                if (ball.y <= ball.targetY || ball.y < -50 || ball.x < -50 || ball.x > 450) {
+                    applyHitResult();
+                }
+            } else if (state === 'SWINGING') {
+                if (swingFrame > 15) {
+                    addStrike("SWING & MISS!");
+                }
+            }
+        }
+
+        function checkHit() {
+            if (state !== 'PITCHING') return;
+
+            state = 'SWINGING';
+            swingFrame = 0;
+            messageDisplay.style.opacity = 0;
+
+            const diff = Math.abs(ball.y - (HOME_POS.y - 10));
+
+            if (diff < 15 && isStrikePitch) {
+                hitResult = 'HOMERUN';
+                startHitAnimation(-100, Math.random() * 200 + 100);
+                showMessage("PERFECT!", "#fbbf24", 500);
+            } else if (diff < 35 && isStrikePitch) {
+                hitResult = 'HIT';
+                startHitAnimation(Math.random() * 150 + 50, Math.random() * 300 + 50);
+                showMessage("NICE HIT!", "#60a5fa", 500);
+            } else if (diff < 60) {
+                hitResult = 'FOUL';
+                startHitAnimation(canvas.height + 50, Math.random() > 0.5 ? -100 : 500);
+                if (strikes < 2) strikes++;
+                updateCountDisplay();
+                showMessage("FOUL", "#9ca3af", 500);
+            }
+        }
+
+        function startHitAnimation(targetY, targetX) {
+            state = 'HIT';
+            ball.targetX = targetX;
+            ball.targetY = targetY;
+            
+            const frames = 30;
+            ball.vX = (targetX - ball.x) / frames;
+            ball.vY = (targetY - ball.y) / frames;
+        }
+
+        function applyHitResult() {
+            state = 'RESULT';
+            if (hitResult === 'HOMERUN') {
+                let runnerCount = runners.filter(r => r).length;
+                let points = runnerCount + 1;
+                score += points;
+                runners = [false, false, false];
+                
+                showMessage(`HOMERUN!! +${points}`, "#fef08a", 2000);
+                resetCount();
+            } else if (hitResult === 'HIT') {
+                let points = 0;
+                if (runners[2]) {
+                    points = 1;
+                    score += points;
+                }
+                runners[2] = runners[1];
+                runners[1] = runners[0];
+                runners[0] = true;
+
+                if (points > 0) {
+                    showMessage(`HIT! +${points}`, "#93c5fd", 1500);
+                } else {
+                    showMessage("HIT!", "#93c5fd", 1500);
+                }
+                resetCount();
+            } else if (hitResult === 'FOUL') {
+                showMessage("FOUL", "gray", 1500);
+            }
+            scoreDisplay.textContent = score;
+            setTimeout(resetPitch, hitResult === 'HOMERUN' ? 2000 : 1500);
+        }
+
+        function addStrike(msg) {
+            state = 'RESULT';
+            strikes++;
+            updateCountDisplay();
+            
+            if (strikes >= 3) {
+                outs++;
+                updateCountDisplay();
+                showMessage("STRIKE OUT!", "red", 1500);
+                setTimeout(() => {
+                    resetCount();
+                    resetPitch();
+                }, 1500);
+            } else {
+                showMessage(msg, "yellow", 1500);
+                setTimeout(resetPitch, 1500);
+            }
+        }
+
+        function addBall(msg) {
+            state = 'RESULT';
+            balls++;
+            updateCountDisplay();
+            
+            if (balls >= 4) {
+                let points = 0;
+                if (runners[0] && runners[1] && runners[2]) {
+                    points = 1;
+                    score += points;
+                } else if (runners[0] && runners[1]) {
+                    runners[2] = true;
+                } else if (runners[0]) {
+                    runners[1] = true;
+                }
+                runners[0] = true;
+
+                scoreDisplay.textContent = score;
+
+                if (points > 0) {
+                    showMessage("FOUR BALL +1", "green", 2000);
+                } else {
+                    showMessage("FOUR BALL", "green", 1500);
+                }
+                
+                setTimeout(() => {
+                    resetCount();
+                    resetPitch();
+                }, points > 0 ? 2000 : 1500);
+            } else {
+                showMessage(msg, "green", 1500);
+                setTimeout(resetPitch, 1500);
+            }
+        }
+
+        function startCountdown() {
+            state = 'COUNTDOWN';
+            showMessage('3', 'yellow', 1000);
+            
+            setTimeout(() => {
+                if(state !== 'COUNTDOWN') return;
+                showMessage('2', 'yellow', 1000);
+            }, 1000);
+
+            setTimeout(() => {
+                if(state !== 'COUNTDOWN') return;
+                showMessage('1', 'yellow', 1000);
+            }, 2000);
+
+            setTimeout(() => {
+                if(state !== 'COUNTDOWN') return;
+                messageDisplay.style.opacity = 0;
+                
+                state = 'PITCHING';
+                isStrikePitch = Math.random() < 0.6;
+                
+                let targetBaseX;
+                if (isStrikePitch) {
+                    targetBaseX = 180 + Math.random() * 40; 
+                } else {
+                    if (Math.random() < 0.5) {
+                        targetBaseX = 130 + Math.random() * 40;
+                    } else {
+                        targetBaseX = 230 + Math.random() * 40;
+                    }
+                }
+                
+                const framesToHome = (HOME_POS.y - 10 - PITCHER_POS.y) / 8;
+                ballSpeedX = (targetBaseX - PITCHER_POS.x) / framesToHome;
+                
+            }, 3000);
+        }
+
+        function handleInput(e) {
+            e.preventDefault();
+            
+            if (state === 'GAMEOVER') {
+                restartGame();
+            } else if (state === 'READY') {
+                startCountdown();
+            } else if (state === 'PITCHING') {
+                checkHit();
+            }
+        }
+
+        canvas.addEventListener('pointerdown', handleInput);
+
+        resetPitch();
+        requestAnimationFrame(gameLoop);
+
+    </script>
+</body>
+</html>
